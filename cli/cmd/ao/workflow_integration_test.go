@@ -590,3 +590,87 @@ func TestWorkflow_RatchetToMemoryCrossCommand(t *testing.T) {
 		t.Errorf("ratchet state changed after memory sync: next = %q, want plan", nextResult2.Next)
 	}
 }
+
+// =============================================================================
+// Workflow Integration Test 5: Seed -> Curate -> Assemble -> Verify
+//
+// Tests the cross-command workflow where seed initializes a repo, curate
+// catalogs a learning artifact, context assemble ingests that artifact into the
+// INTEL section, and curate verify runs gate health checks.
+// =============================================================================
+
+func TestWorkflow_SeedCurateAssembleVerify(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatalf("chdir to temp dir: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWD)
+	})
+
+	// 1) Seed repo scaffold in temp workspace.
+	if out, err := executeCommand("seed", "--template=generic", "--force"); err != nil {
+		t.Fatalf("seed failed: %v\noutput:\n%s", err, out)
+	}
+
+	// 2) Curate: catalog a learning artifact with unique content.
+	uniqueLearning := "SeedCurateAssembleVerify unique learning token 7c3f0f8d"
+	artifactPath := filepath.Join(tmpDir, "seed-curate-artifact.md")
+	artifact := strings.Join([]string{
+		"---",
+		"type: learning",
+		"date: 2026-02-26",
+		"---",
+		uniqueLearning,
+		"",
+	}, "\n")
+	if err := os.WriteFile(artifactPath, []byte(artifact), 0644); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+	if out, err := executeCommand("curate", "catalog", artifactPath); err != nil {
+		t.Fatalf("curate catalog failed: %v\noutput:\n%s", err, out)
+	}
+
+	// 3) Assemble briefing and verify curated artifact lands in INTEL.
+	briefingPath := filepath.Join(tmpDir, ".agents", "rpi", "briefing-seed-curate.md")
+	if out, err := executeCommand(
+		"context", "assemble",
+		"--task", "Validate knowledge flow across seed curate assemble verify commands",
+		"--output", briefingPath,
+	); err != nil {
+		t.Fatalf("context assemble failed: %v\noutput:\n%s", err, out)
+	}
+
+	briefingBytes, err := os.ReadFile(briefingPath)
+	if err != nil {
+		t.Fatalf("read briefing: %v", err)
+	}
+	briefing := string(briefingBytes)
+
+	intelStart := strings.Index(briefing, "## INTEL")
+	if intelStart < 0 {
+		t.Fatalf("briefing missing INTEL section:\n%s", briefing)
+	}
+	taskStart := strings.Index(briefing[intelStart:], "## TASK")
+	if taskStart < 0 {
+		t.Fatalf("briefing missing TASK section after INTEL:\n%s", briefing)
+	}
+	intelSection := briefing[intelStart : intelStart+taskStart]
+	if !strings.Contains(intelSection, uniqueLearning) {
+		t.Fatalf("INTEL section missing curated learning content: %s", intelSection)
+	}
+
+	// 4) Verify gate health runs after assembly stage.
+	verifyOut, err := executeCommand("curate", "verify")
+	if err != nil {
+		t.Fatalf("curate verify failed: %v\noutput:\n%s", err, verifyOut)
+	}
+	if !strings.Contains(verifyOut, "VERIFIED") && !strings.Contains(verifyOut, "NOT VERIFIED") {
+		t.Fatalf("unexpected curate verify output:\n%s", verifyOut)
+	}
+}
